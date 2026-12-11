@@ -2,484 +2,159 @@ name: update-Bypass_China
 
 on:
   schedule:
-    - cron: '18 22 */7 * *'
+    - cron: '18 6 * * 1'
+      timezone: Asia/Shanghai
+    - cron: '18 8 * * 1' # Backup run, independent of the 06:18 run
+      timezone: Asia/Shanghai
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to the default branch (unchecked: preview only)'
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
-  group: update-Bypass_China
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  update-rules:
+  generate:
     runs-on: ubuntu-24.04
-
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      RULE_NAME: Seven1_Bypass_China
+      MIN_CIDRS_PER_SOURCE: '1000'
+      MAX_COVERAGE_CHANGE_PERCENT: '25'
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - name: Check out source and published baseline
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          fetch-depth: 1
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      # ============================================================
-      # 安装 Mihomo
-      # 每次运行自动获取 GitHub Latest Release
-      # ============================================================
-      - name: Install Mihomo
-        shell: bash
+      - name: Set up temporary paths
         run: |
           set -euo pipefail
+          printf 'WORK_DIR=%s/bypass-china\nOUT_DIR=%s/bypass-china/output\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-          echo "获取 Mihomo 最新版本..."
+      - name: Download and validate both sources, then generate YAML
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          curl_args=(--fail --silent --show-error --location --proto '=https'
+                     --proto-redir '=https' --retry 3 --retry-all-errors
+                     --connect-timeout 15 --max-time 60 --retry-max-time 150
+                     --max-filesize 2097152)
+          curl "${curl_args[@]}" --output "$WORK_DIR/cn.yaml" \
+            'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.yaml'
+          curl "${curl_args[@]}" --output "$WORK_DIR/all_cn_ipv46.txt" \
+            'https://ispip.clang.cn/all_cn_ipv46.txt'
+          python3 tools/update_bypass_china.py generate \
+            --yaml-source "$WORK_DIR/cn.yaml" \
+            --text-source "$WORK_DIR/all_cn_ipv46.txt" \
+            --baseline "rules/$RULE_NAME.yaml" \
+            --output "$OUT_DIR/$RULE_NAME.yaml" \
+            --min-cidrs "$MIN_CIDRS_PER_SOURCE" \
+            --max-change "$MAX_COVERAGE_CHANGE_PERCENT" \
+            --summary "$GITHUB_STEP_SUMMARY"
 
-          RELEASE_JSON="$(
-            curl -fsSL --retry 5 --retry-all-errors \
-              --connect-timeout 20 --max-time 120 \
-              "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-          )"
+      - name: Download and verify the latest stable Mihomo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl_args=(--fail --silent --show-error --proto '=https' --retry 3
+                     --retry-all-errors --connect-timeout 15 --max-time 90
+                     --retry-max-time 180)
+          curl "${curl_args[@]}" --max-filesize 4194304 \
+            --header 'Accept: application/vnd.github+json' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --output "$WORK_DIR/mihomo-release.json" \
+            'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest'
+          asset_info="$(python3 tools/update_bypass_china.py mihomo-asset "$WORK_DIR/mihomo-release.json")"
+          mapfile -t asset <<< "$asset_info"
+          version="${asset[0]}"
+          url="${asset[1]}"
+          sha256="${asset[2]}"
+          curl "${curl_args[@]}" --location --proto-redir '=https' \
+            --max-filesize 104857600 --output "$WORK_DIR/mihomo.gz" "$url"
+          printf '%s  %s\n' "$sha256" "$WORK_DIR/mihomo.gz" | sha256sum --check --strict
+          gzip -dc "$WORK_DIR/mihomo.gz" > "$WORK_DIR/mihomo"
+          chmod 0700 "$WORK_DIR/mihomo"
+          printf 'Mihomo: `%s` · verified asset SHA-256: `%s`\n' "$version" "$sha256" >> "$GITHUB_STEP_SUMMARY"
 
-          # 获取最新版本号，例如：
-          # v1.19.31
-          MIHOMO_VERSION="$(
-            printf '%s' "$RELEASE_JSON" |
-              python3 -c '
-          import json
-          import sys
+      - name: Convert YAML to MRS and verify the round trip
+        run: |
+          set -euo pipefail
+          "$WORK_DIR/mihomo" -v
+          timeout --kill-after=5s 120s "$WORK_DIR/mihomo" convert-ruleset ipcidr yaml \
+            "$OUT_DIR/$RULE_NAME.yaml" "$OUT_DIR/$RULE_NAME.mrs"
+          test -s "$OUT_DIR/$RULE_NAME.mrs"
+          timeout --kill-after=5s 120s "$WORK_DIR/mihomo" convert-ruleset ipcidr mrs \
+            "$OUT_DIR/$RULE_NAME.mrs" "$WORK_DIR/mrs-roundtrip.txt"
+          python3 tools/update_bypass_china.py verify-roundtrip \
+            "$OUT_DIR/$RULE_NAME.yaml" "$WORK_DIR/mrs-roundtrip.txt"
+          printf 'MRS round-trip: IPv4 and IPv6 coverage matches YAML.\n' >> "$GITHUB_STEP_SUMMARY"
 
-          data = json.load(sys.stdin)
-          tag = data.get("tag_name")
+      - name: Upload the verified YAML and MRS files
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: bypass-china-rules
+          path: |
+            ${{ runner.temp }}/bypass-china/output/Seven1_Bypass_China.yaml
+            ${{ runner.temp }}/bypass-china/output/Seven1_Bypass_China.mrs
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
-          if not tag:
-              raise SystemExit("GitHub API 返回中没有 tag_name")
+  publish:
+    needs: generate
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && (github.event_name == 'schedule' || inputs.publish == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the same commit used for validation
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
 
-          print(tag)
-          '
-          )"
+      - name: Download the verified files from this run
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: bypass-china-rules
+          path: ${{ runner.temp }}/verified-rules
 
-          # 自动寻找 Linux AMD64 gzip 文件
-          # 例如：
-          # mihomo-linux-amd64-v1.19.31.gz
-          MIHOMO_ASSET="$(
-            printf '%s' "$RELEASE_JSON" |
-              python3 -c '
-          import json
-          import sys
-
-          data = json.load(sys.stdin)
-
-          candidates = []
-
-          for asset in data.get("assets", []):
-              name = asset.get("name", "")
-
-              if (
-                  name.startswith("mihomo-linux-amd64-")
-                  and name.endswith(".gz")
-              ):
-                  candidates.append(name)
-
-          if not candidates:
-              raise SystemExit(
-                  "找不到 mihomo-linux-amd64-*.gz，请检查 Mihomo 最新 Release 的资产名称。"
-              )
-
-          # 正常情况下只有一个符合条件的文件
-          print(candidates[0])
-          '
-          )"
-
-          DOWNLOAD_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${MIHOMO_ASSET}"
-
-          echo "========================================"
-          echo "Mihomo 最新版本：${MIHOMO_VERSION}"
-          echo "下载文件：${MIHOMO_ASSET}"
-          echo "下载地址：${DOWNLOAD_URL}"
-          echo "========================================"
-
-          echo "下载 Mihomo..."
-
-          curl -fL --retry 5 --retry-all-errors \
-            --connect-timeout 20 --max-time 120 \
-            -o /tmp/mihomo.gz \
-            "$DOWNLOAD_URL"
-
-          echo "检查下载文件..."
-
-          test -s /tmp/mihomo.gz
-
-          echo "校验 gzip..."
-
-          gzip -t /tmp/mihomo.gz
-
-          echo "解压 Mihomo..."
-
-          gzip -dc /tmp/mihomo.gz > /tmp/mihomo
-
-          chmod 755 /tmp/mihomo
-
-          echo "检查 Mihomo 文件类型..."
-
-          file /tmp/mihomo
-
-          echo "检查 Mihomo 是否可以运行..."
-
-          /tmp/mihomo -v || true
-
-          echo "Mihomo 安装完成：${MIHOMO_VERSION}"
-
-      # ============================================================
-      # 下载、合并、去重、聚合并生成 YAML
-      # ============================================================
-      - name: Download, merge, deduplicate, aggregate and generate YAML
+      - name: Commit and push only changed rules
         shell: bash
         env:
-          SOURCE_URLS: |
-            https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.yaml
-            https://ispip.clang.cn/all_cn_ipv46.txt
-
+          ARTIFACT_DIR: ${{ runner.temp }}/verified-rules
         run: |
           set -euo pipefail
-
-          MERGED_RAW="/tmp/merged_raw_cidrs.txt"
-          STATS="/tmp/cidr_stats.txt"
-          SOURCE_FILES="/tmp/source_files.txt"
-
-          : > "$SOURCE_FILES"
-
-          # 从每个 URL 自动提取文件名。
-          # 后续新增来源时，只需在 SOURCE_URLS 中新增一行 URL。
-          while IFS= read -r url; do
-            [[ -z "$url" ]] && continue
-
-            filename="${url##*/}"
-            filename="${filename%%\?*}"
-            filename="${filename%%#*}"
-
-            if [[ -z "$filename" || "$filename" == "." || "$filename" == ".." ]]; then
-              echo "无法从 URL 提取下载文件名：$url"
-              exit 1
-            fi
-
-            if [[ -e "$filename" ]]; then
-              echo "文件名冲突，多个下载链接解析出相同文件名：$filename"
-              exit 1
-            fi
-
-            echo "下载：${filename}"
-
-            curl -fsSL --retry 3 --retry-all-errors \
-              --connect-timeout 20 --max-time 120 \
-              -o "$filename" \
-              "$url"
-
-            printf '%s\n' "$filename" >> "$SOURCE_FILES"
-
-          done <<< "$SOURCE_URLS"
-
-          source_count="$(wc -l < "$SOURCE_FILES" | tr -d ' ')"
-
-          if [[ "$source_count" -lt 1 ]]; then
-            echo "SOURCE_URLS 没有可下载的 URL。"
-            exit 1
-          fi
-
-          python3 - <<'PY'
-          import ipaddress
-          import re
-          from pathlib import Path
-
-          source_files = Path("/tmp/source_files.txt").read_text(
-              encoding="utf-8"
-          ).splitlines()
-
-          files = [Path(name) for name in source_files if name.strip()]
-
-          if not files:
-              raise SystemExit("没有可处理的下载文件。")
-
-          token_re = re.compile(
-              r"(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f:]+)/(?:\d{1,3})"
-          )
-
-          raw_networks = []
-          per_file_counts = []
-
-          for path in files:
-              text = path.read_text(
-                  encoding="utf-8",
-                  errors="ignore"
-              )
-
-              count = 0
-
-              for token in token_re.findall(text):
-                  try:
-                      net = ipaddress.ip_network(
-                          token,
-                          strict=False
-                      )
-                  except ValueError:
-                      continue
-
-                  raw_networks.append(net)
-                  count += 1
-
-              per_file_counts.append(count)
-
-          if not raw_networks:
-              raise SystemExit("未提取到任何有效 CIDR，停止生成。")
-
-          Path("/tmp/merged_raw_cidrs.txt").write_text(
-              "\n".join(str(net) for net in raw_networks) + "\n",
-              encoding="utf-8",
-          )
-
-          v4 = sorted(
-              ipaddress.collapse_addresses(
-                  net
-                  for net in raw_networks
-                  if net.version == 4
-              ),
-              key=lambda n: (
-                  int(n.network_address),
-                  n.prefixlen
-              ),
-          )
-
-          v6 = sorted(
-              ipaddress.collapse_addresses(
-                  net
-                  for net in raw_networks
-                  if net.version == 6
-              ),
-              key=lambda n: (
-                  int(n.network_address),
-                  n.prefixlen
-              ),
-          )
-
-          aggregated = v4 + v6
-
-          with open(
-              "Seven1_Bypass_China.yaml",
-              "w",
-              encoding="utf-8",
-              newline="\n",
-          ) as f:
-              f.write("payload:\n")
-
-              for net in aggregated:
-                  f.write(f"  - {net}\n")
-
-          stats_parts = [
-              str(count)
-              for count in per_file_counts
-          ] + [
-              str(len(raw_networks)),
-              str(len(v4)),
-              str(len(v6)),
-              str(len(aggregated)),
-          ]
-
-          Path("/tmp/cidr_stats.txt").write_text(
-              " ".join(stats_parts) + "\n",
-              encoding="utf-8",
-          )
-
-          for index, count in enumerate(
-              per_file_counts,
-              start=1
-          ):
-              print(
-                  f"CIDR_COUNT_FILE{index}={count}"
-              )
-
-          print(
-              f"CIDR_COUNT_MERGED={len(raw_networks)}"
-          )
-
-          print(
-              f"IPV4_COUNT={len(v4)}"
-          )
-
-          print(
-              f"IPV6_COUNT={len(v6)}"
-          )
-
-          print(
-              f"TOTAL_COUNT={len(aggregated)}"
-          )
-          PY
-
-          read -r -a stats < "$STATS"
-
-          expected_stats_count="$((source_count + 4))"
-
-          if [[ "${#stats[@]}" -ne "$expected_stats_count" ]]; then
-            echo "统计数据格式异常：${stats[*]}"
-            exit 1
-          fi
-
-          merged_index="$source_count"
-          ipv4_index="$((source_count + 1))"
-          ipv6_index="$((source_count + 2))"
-          total_index="$((source_count + 3))"
-
-          download_summary=""
-
-          for ((i=0; i<source_count; i++)); do
-            filename="$(sed -n "$((i + 1))p" "$SOURCE_FILES")"
-            count="${stats[$i]}"
-
-            if [[ -n "$download_summary" ]]; then
-              download_summary+="；"
-            fi
-
-            download_summary+="文件名$((i + 1))：${filename}，CIDR=${count}"
-          done
-
-          echo "下载结果：${download_summary}；合并后：${stats[$merged_index]}"
-
-          echo "聚合结果：IPv4=${stats[$ipv4_index]}，IPv6=${stats[$ipv6_index]}，总计=${stats[$total_index]}"
-
-          test "${stats[$total_index]}" -gt 0
-
-          test -s Seven1_Bypass_China.yaml
-
-      # ============================================================
-      # YAML 转换为 MRS
-      # ============================================================
-      - name: Convert YAML to MRS
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "开始转换 Seven1_Bypass_China.yaml -> Seven1_Bypass_China.mrs"
-
-          echo "YAML 前 10 行："
-
-          head -n 10 Seven1_Bypass_China.yaml
-
-          echo "YAML 总行数：$(wc -l < Seven1_Bypass_China.yaml)"
-
-          echo "YAML 文件大小：$(stat -c '%s' Seven1_Bypass_China.yaml) bytes"
-
-          set +e
-
-          timeout 180s /tmp/mihomo convert-ruleset ipcidr yaml \
-            Seven1_Bypass_China.yaml \
-            Seven1_Bypass_China.mrs \
-            > /tmp/mihomo-convert.log 2>&1
-
-          status=$?
-
-          set -e
-
-          cat /tmp/mihomo-convert.log
-
-          if [[ "$status" -ne 0 ]]; then
-            echo "Mihomo convert-ruleset 失败，exit code=${status}"
-            exit "$status"
-          fi
-
-          test -s Seven1_Bypass_China.mrs
-
-          echo "MRS 生成完成：$(stat -c '%s' Seven1_Bypass_China.mrs) bytes"
-
-      # ============================================================
-      # 比较 SHA256 并更新规则
-      # ============================================================
-      - name: Compare SHA256 and update rules
-        shell: bash
-        env:
-          YAML_FILE: Seven1_Bypass_China.yaml
-          MRS_FILE: Seven1_Bypass_China.mrs
-          RULES_DIR: rules
-          COMMIT_MESSAGE: 更新 绕过大陆IP规则集
-
-        run: |
-          set -euo pipefail
-
-          new_yaml_sha="$(
-            sha256sum "$YAML_FILE" |
-              awk '{print $1}'
-          )"
-
-          new_mrs_sha="$(
-            sha256sum "$MRS_FILE" |
-              awk '{print $1}'
-          )"
-
-          old_yaml_sha="MISSING"
-          old_mrs_sha="MISSING"
-
-          if git cat-file -e \
-            "HEAD:${RULES_DIR}/${YAML_FILE}" \
-            2>/dev/null; then
-
-            old_yaml_sha="$(
-              git show "HEAD:${RULES_DIR}/${YAML_FILE}" |
-                sha256sum |
-                awk '{print $1}'
-            )"
-
-          fi
-
-          if git cat-file -e \
-            "HEAD:${RULES_DIR}/${MRS_FILE}" \
-            2>/dev/null; then
-
-            old_mrs_sha="$(
-              git show "HEAD:${RULES_DIR}/${MRS_FILE}" |
-                sha256sum |
-                awk '{print $1}'
-            )"
-
-          fi
-
-          echo "SHA256 对比："
-
-          echo "  YAML 新：${new_yaml_sha}"
-          echo "  YAML 旧：${old_yaml_sha}"
-
-          echo "  MRS  新：${new_mrs_sha}"
-          echo "  MRS  旧：${old_mrs_sha}"
-
-          if [[ \
-            "$new_yaml_sha" == "$old_yaml_sha" &&
-            "$new_mrs_sha" == "$old_mrs_sha"
-          ]]; then
-
-            echo "YAML 与 MRS 的 SHA256 均未变化，无需推送。"
-
+          yaml='Seven1_Bypass_China.yaml'
+          mrs='Seven1_Bypass_China.mrs'
+          test -s "$ARTIFACT_DIR/$yaml"
+          test -s "$ARTIFACT_DIR/$mrs"
+          mkdir -p rules
+          cp -- "$ARTIFACT_DIR/$yaml" "$ARTIFACT_DIR/$mrs" rules/
+          git add -- "rules/$yaml" "rules/$mrs"
+          if git diff --cached --quiet -- "rules/$yaml" "rules/$mrs"; then
+            echo 'YAML and MRS unchanged; nothing to publish.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-
-          mkdir -p "$RULES_DIR"
-
-          cp "$YAML_FILE" \
-            "$RULES_DIR/$YAML_FILE"
-
-          cp "$MRS_FILE" \
-            "$RULES_DIR/$MRS_FILE"
-
-          git config user.name \
-            "github-actions[bot]"
-
-          git config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add \
-            "$RULES_DIR/$YAML_FILE" \
-            "$RULES_DIR/$MRS_FILE"
-
-          if git diff --cached --quiet; then
-            echo "SHA256 判断发生变化，但 Git 内容无变化，跳过提交。"
-
-            exit 0
-          fi
-
-          git commit -m "$COMMIT_MESSAGE"
-
-          git push
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m '更新 绕过大陆IP规则集'
+          git push origin "HEAD:$GITHUB_REF"
+          printf 'Published commit `%s`.\n' "$(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
