@@ -1,5 +1,5 @@
 // 名称： Seven1_fallback_Rule-Set_Overwrite
-// 版本： V2026.10.14
+// 版本： v2026.12.15
 // 频道： https://t.me/Seven1gogogo
 // 地址： https://github.com/Seven1echo/Yaml
 // 说明： 本脚本对标 Seven1_fallback_Rule-Set.yaml 进行转换，并额外添加 default-nameserver，用于为 nameserver 加密 DNS 提供解析。
@@ -11,9 +11,9 @@ function main(config) {
 // ══ 订阅锚点 ══
   const Anchor_PR = {type: "http", interval: 86400, proxy: "DIRECT", "health-check": {enable: true, url: "https://www.gstatic.com/generate_204", interval: 300}, filter: "^(?!.*(到期|过期|剩余|网址|官网|邮箱|订阅|套餐|流量|说明|重置)).*$"};
 // ══ 出站锚点 ══
-  const Anchor_PG = {type: "select", proxies: ["香港-故转","台湾-故转","日本-故转","新加坡-故转","韩国-故转","美国-故转","欧洲-故转","香港-自动","台湾-自动","日本-自动","新加坡-自动","韩国-自动","美国-自动","欧洲-自动","香港-手动","台湾-手动","日本-手动","新加坡-手动","韩国-手动","美国-手动","欧洲-手动","其他-手动","国内直连"]};
-  const Anchor_OP = {type: "select", proxies: ["一键代理","香港-故转","台湾-故转","日本-故转","新加坡-故转","韩国-故转","美国-故转","欧洲-故转","香港-自动","台湾-自动","日本-自动","新加坡-自动","韩国-自动","美国-自动","欧洲-自动","香港-手动","台湾-手动","日本-手动","新加坡-手动","韩国-手动","美国-手动","欧洲-手动","其他-手动","国内直连"]};
-  const Anchor_LD = {type: "select", proxies: ["国内直连","一键代理","香港-故转","台湾-故转","日本-故转","新加坡-故转","韩国-故转","美国-故转","欧洲-故转","香港-自动","台湾-自动","日本-自动","新加坡-自动","韩国-自动","美国-自动","欧洲-自动","香港-手动","台湾-手动","日本-手动","新加坡-手动","韩国-手动","美国-手动","欧洲-手动","其他-手动"]};
+  const Anchor_PG = {type: "select", proxies: ["香港-故转","台湾-故转","日本-故转","韩国-故转","新加坡-故转","美国-故转","欧洲-故转","香港-自动","台湾-自动","日本-自动","韩国-自动","新加坡-自动","美国-自动","欧洲-自动","香港-手动","台湾-手动","日本-手动","韩国-手动","新加坡-手动","美国-手动","欧洲-手动","其他-手动","国内直连"]};
+  const Anchor_OP = {type: "select", proxies: ["一键代理","香港-故转","台湾-故转","日本-故转","韩国-故转","新加坡-故转","美国-故转","欧洲-故转","香港-自动","台湾-自动","日本-自动","韩国-自动","新加坡-自动","美国-自动","欧洲-自动","香港-手动","台湾-手动","日本-手动","韩国-手动","新加坡-手动","美国-手动","欧洲-手动","其他-手动","国内直连"]};
+  const Anchor_LD = {type: "select", proxies: ["国内直连","一键代理","香港-故转","台湾-故转","日本-故转","韩国-故转","新加坡-故转","美国-故转","欧洲-故转","香港-自动","台湾-自动","日本-自动","韩国-自动","新加坡-自动","美国-自动","欧洲-自动","香港-手动","台湾-手动","日本-手动","韩国-手动","新加坡-手动","美国-手动","欧洲-手动","其他-手动"]};
   const Anchor_DR = {type: "select", proxies: ["DIRECT"], hidden: true};
 // ══ 策略锚点 ══
   const Anchor_HS = {type: "select", "empty-fallback": "REJECT", "include-all": true};
@@ -122,16 +122,16 @@ function main(config) {
     {name: "香港-故转",    ...Anchor_FB, proxies: ["香港-手动","香港-自动"], icon: Ipng+"HK.png"},
     {name: "台湾-故转",    ...Anchor_FB, proxies: ["台湾-手动","台湾-自动"], icon: Ipng+"TW.png"},
     {name: "日本-故转",    ...Anchor_FB, proxies: ["日本-手动","日本-自动"], icon: Ipng+"JP.png"},
-    {name: "新加坡-故转",  ...Anchor_FB, proxies: ["新加坡-手动","新加坡-自动"], icon: Ipng+"SG.png"},
     {name: "韩国-故转",    ...Anchor_FB, proxies: ["韩国-手动","韩国-自动"], icon: Ipng+"KR.png"},
+    {name: "新加坡-故转",  ...Anchor_FB, proxies: ["新加坡-手动","新加坡-自动"], icon: Ipng+"SG.png"},
     {name: "美国-故转",    ...Anchor_FB, proxies: ["美国-手动","美国-自动"], icon: Ipng+"US.png"},
     {name: "欧洲-故转",    ...Anchor_FB, proxies: ["欧洲-手动","欧洲-自动"], icon: Ipng+"EU.png"},
 // ══ 手动组 ══
     {name: "香港-手动",    ...Anchor_HS, filter: Anchor_HK, icon: Ipng+"HK.png"},
     {name: "台湾-手动",    ...Anchor_HS, filter: Anchor_TW, icon: Ipng+"TW.png"},
     {name: "日本-手动",    ...Anchor_HS, filter: Anchor_JP, icon: Ipng+"JP.png"},
-    {name: "新加坡-手动",  ...Anchor_HS, filter: Anchor_SG, icon: Ipng+"SG.png"},
     {name: "韩国-手动",    ...Anchor_HS, filter: Anchor_KR, icon: Ipng+"KR.png"},
+    {name: "新加坡-手动",  ...Anchor_HS, filter: Anchor_SG, icon: Ipng+"SG.png"},
     {name: "美国-手动",    ...Anchor_HS, filter: Anchor_US, icon: Ipng+"US.png"},
     {name: "欧洲-手动",    ...Anchor_HS, filter: Anchor_EU, icon: Ipng+"EU.png"},
     {name: "其他-手动",    ...Anchor_HS, filter: Anchor_OT, icon: Ipng+"OT.png"},
@@ -139,8 +139,8 @@ function main(config) {
     {name: "香港-自动",    ...Anchor_UT, filter: Anchor_HK, icon: Ipng+"HK.png"},
     {name: "台湾-自动",    ...Anchor_UT, filter: Anchor_TW, icon: Ipng+"TW.png"},
     {name: "日本-自动",    ...Anchor_UT, filter: Anchor_JP, icon: Ipng+"JP.png"},
-    {name: "新加坡-自动",  ...Anchor_UT, filter: Anchor_SG, icon: Ipng+"SG.png"},
     {name: "韩国-自动",    ...Anchor_UT, filter: Anchor_KR, icon: Ipng+"KR.png"},
+    {name: "新加坡-自动",  ...Anchor_UT, filter: Anchor_SG, icon: Ipng+"SG.png"},
     {name: "美国-自动",    ...Anchor_UT, filter: Anchor_US, icon: Ipng+"US.png"},
     {name: "欧洲-自动",    ...Anchor_UT, filter: Anchor_EU, icon: Ipng+"EU.png"}
   ];
